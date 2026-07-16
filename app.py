@@ -2,13 +2,13 @@ import os
 from dotenv import load_dotenv
 
 import streamlit as st
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.output_parsers import StrOutputParser
-from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_core.prompts import PromptTemplate
+from langchain_core.runnables import RunnableLambda
+from openai import OpenAI
 
 load_dotenv()
 
-LLM_MODEL = os.getenv("LLM_MODEL", "gemini-1.5-pro")
+LLM_MODEL = os.getenv("PPLX_MODEL", "sonar-pro")
 
 CLASSIFY_TEMPLATE = """
 You are a prompt classifier. Given a user prompt, classify it into one of these categories:
@@ -51,26 +51,37 @@ User prompt:
 {user_prompt}
 """
 
-def get_llm() -> ChatGoogleGenerativeAI:
-    api_key = os.getenv("GOOGLE_API_KEY")
+def get_llm() -> RunnableLambda:
+    api_key = os.getenv("PPLX_API_KEY")
     if api_key is None:
-        raise ValueError("GOOGLE_API_KEY not set in .env")
+        raise ValueError("PPLX_API_KEY not set in .env")
 
-    llm = ChatGoogleGenerativeAI(
-        model=LLM_MODEL,
-        temperature=0.3,
-        max_output_tokens=512,
+    client = OpenAI(
+        api_key=api_key,
+        base_url="https://api.perplexity.ai",
     )
-    return llm
 
-def build_lcel_chains(llm: ChatGoogleGenerativeAI):
-    parser = StrOutputParser()
+    def call_pplx(prompt_text: str) -> str:
+        if not isinstance(prompt_text, str):
+            prompt_text = str(prompt_text)
+        if not prompt_text.strip():
+            raise ValueError("Prompt text is empty.")
+        response = client.chat.completions.create(
+            model=LLM_MODEL,
+            messages=[
+                {"role": "user", "content": prompt_text}
+            ],
+        )
+        return response.choices[0].message.content
 
-    classify_prompt = ChatPromptTemplate.from_template(CLASSIFY_TEMPLATE)
-    refine_prompt = ChatPromptTemplate.from_template(REFINE_TEMPLATE)
+    return RunnableLambda(call_pplx)
 
-    classify_chain = classify_prompt | llm | parser
-    refine_chain = refine_prompt | llm | parser
+def build_lcel_chains(llm: RunnableLambda):
+    classify_prompt = PromptTemplate.from_template(CLASSIFY_TEMPLATE)
+    refine_prompt = PromptTemplate.from_template(REFINE_TEMPLATE)
+
+    classify_chain = classify_prompt | llm
+    refine_chain = refine_prompt | llm
 
     return classify_chain, refine_chain
 
@@ -84,17 +95,17 @@ def main():
     st.title("🧠 Prompt Refiner & Sanity Checker")
     st.write(
         "Paste any raw prompt, and this app will classify it, refine it, "
-        "and suggest better alternatives using a Gemini LLM via LangChain."
+        "and suggest better alternatives using Perplexity (Sonar) via LangChain."
     )
 
     st.sidebar.header("Model settings")
     st.sidebar.write(f"Model: `{LLM_MODEL}`")
 
-    google_api_key = os.getenv("GOOGLE_API_KEY")
-    token_ok = google_api_key is not None
+    pplx_api_key = os.getenv("PPLX_API_KEY")
+    token_ok = pplx_api_key is not None
 
     if not token_ok:
-        st.sidebar.error("Missing GOOGLE_API_KEY in .env")
+        st.sidebar.error("Missing PPLX_API_KEY in .env")
 
     col_left, col_right = st.columns([1, 1.2])
 
@@ -115,10 +126,10 @@ def main():
                 st.warning("Please enter a prompt first.")
                 return
             if not token_ok:
-                st.warning("Set your GOOGLE_API_KEY first.")
+                st.warning("Set your PPLX_API_KEY first.")
                 return
 
-            with st.spinner("Calling LLM via LangChain..."):
+            with st.spinner("Calling Perplexity via LangChain..."):
                 llm = get_llm()
                 classify_chain, refine_chain = build_lcel_chains(llm)
 
